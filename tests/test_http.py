@@ -144,3 +144,75 @@ def test_get_does_not_retry_on_client_error():
     except ApiError:
         pass
     assert attempts["count"] == 1
+
+
+def _counting_client(handler, **kwargs):
+    client = JsonClient(base_url="https://example.test", max_retries=3, retry_backoff=0.01, **kwargs)
+    client._client = httpx.Client(base_url="https://example.test", transport=httpx.MockTransport(handler))
+    return client
+
+
+def test_post_is_not_repeated_after_an_unanswered_request_when_retries_could_duplicate():
+    # 2026-12-08: a MoySklad POST that timed out had in fact created the
+    # order; the retry created a second one with the same name.
+    attempts = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts["count"] += 1
+        raise httpx.ReadTimeout("The read operation timed out", request=request)
+
+    client = _counting_client(handler, retry_ambiguous_posts=False)
+    try:
+        client.post("/entity/customerorder", {"name": "1"})
+        raised = False
+    except httpx.ReadTimeout:
+        raised = True
+    assert raised and attempts["count"] == 1
+
+
+def test_post_is_not_repeated_after_a_gateway_error_when_retries_could_duplicate():
+    attempts = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts["count"] += 1
+        return httpx.Response(502, text="Bad Gateway")
+
+    client = _counting_client(handler, retry_ambiguous_posts=False)
+    try:
+        client.post("/entity/customerorder", {})
+        raised = False
+    except ApiError:
+        raised = True
+    assert raised and attempts["count"] == 1
+
+
+def test_post_is_still_repeated_when_it_surely_never_ran():
+    attempts = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise httpx.ConnectError("connection refused", request=request)
+        if attempts["count"] == 2:
+            return httpx.Response(503, json={"errors": [{"code": 1074}]})
+        if attempts["count"] == 3:
+            return httpx.Response(429, text="Too Many Requests")
+        return httpx.Response(200, json={"id": "x"})
+
+    client = _counting_client(handler, retry_ambiguous_posts=False)
+    assert client.post("/entity/customerorder", {}) == {"id": "x"}
+    assert attempts["count"] == 4
+
+
+def test_get_is_still_repeated_after_a_timeout_when_post_retries_are_limited():
+    attempts = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts["count"] += 1
+        if attempts["count"] < 3:
+            raise httpx.ReadTimeout("timed out", request=request)
+        return httpx.Response(200, json={"rows": []})
+
+    client = _counting_client(handler, retry_ambiguous_posts=False)
+    assert client.get("/entity/customerorder") == {"rows": []}
+    assert attempts["count"] == 3

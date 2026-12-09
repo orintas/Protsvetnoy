@@ -22,6 +22,7 @@ class JsonClient:
         max_retries: int = 3,
         retry_backoff: float = 1.5,
         verify: Any = True,
+        retry_ambiguous_posts: bool = True,
     ) -> None:
         self._client = httpx.Client(
             base_url=base_url,
@@ -32,6 +33,21 @@ class JsonClient:
         )
         self._max_retries = max_retries
         self._retry_backoff = retry_backoff
+        # A POST that timed out waiting for the answer, or got a 500/502/504,
+        # may still have been carried out. For an API where POST creates a
+        # document (MoySklad) retrying it makes a second one — confirmed live
+        # 2026-12-08: one Yandex Market order became two MoySklad orders 10s
+        # apart with the same name, and every later save of the first failed
+        # on the name's uniqueness. With this off, a POST is only retried when
+        # it surely never ran: the connection was never made, 429, or 503.
+        self._retry_ambiguous_posts = retry_ambiguous_posts
+
+    def _may_retry(self, method: str, *, status_code: int | None = None, error: Exception | None = None) -> bool:
+        if method != "POST" or self._retry_ambiguous_posts:
+            return True
+        if error is not None:
+            return isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+        return status_code in (429, 503)
 
     @property
     def base_url(self) -> str:
@@ -43,17 +59,17 @@ class JsonClient:
             attempt += 1
             try:
                 response = self._client.request(method, url_or_path, **kwargs)
-            except httpx.TransportError:
+            except httpx.TransportError as error:
                 # Network-level failure (read/connect timeout, connection reset) rather than
                 # an HTTP response — retry the same way as a 5xx, since it's just as transient.
-                if attempt <= self._max_retries:
+                if attempt <= self._max_retries and self._may_retry(method, error=error):
                     time.sleep(self._retry_backoff * attempt)
                     continue
                 raise
             # Retry transient server-side errors (5xx) and rate limiting (429,
             # confirmed live against OZON: "request rate limit per second") —
             # both self-heal on a short backoff. Every other 4xx is final.
-            if (response.status_code >= 500 or response.status_code == 429) and attempt <= self._max_retries:
+            if (response.status_code >= 500 or response.status_code == 429) and attempt <= self._max_retries and self._may_retry(method, status_code=response.status_code):
                 time.sleep(self._retry_backoff * attempt)
                 continue
             return response

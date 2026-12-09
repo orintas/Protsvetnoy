@@ -293,6 +293,10 @@ def process_new_order(
             )
             log.add("order_created", "success", f"Заказ {order_id}: создан в МойСклад ({len(positions)} позиций)", external_code, {**order, **moysklad_link_fields(created_order, f"Заказ {order_id}")})
 
+        if not log.has_success("assembly_confirmed", external_code):
+            # Also reached when the order exists but its create call never got
+            # an answer (MoySklad created it, we raised, Market resent the
+            # webhook) — assembly still has to be confirmed exactly once.
             yandex.update_order_status(order_id, campaign_id=str(campaign_id), status="PROCESSING", substatus="READY_TO_SHIP")
             log.add("assembly_confirmed", "success", f"Заказ {order_id}: сборка подтверждена на Яндекс.Маркете", external_code)
 

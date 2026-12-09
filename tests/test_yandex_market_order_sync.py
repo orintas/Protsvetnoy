@@ -115,6 +115,7 @@ def test_skips_entirely_when_order_and_label_already_done(tmp_path):
 
 def test_resumes_at_label_step_when_order_exists_but_label_was_never_confirmed_sent(tmp_path):
     log = YandexMarketSyncLog(str(tmp_path / "ym.sqlite3"))
+    log.add("assembly_confirmed", "success", "earlier attempt", "999")
     moysklad = FakeMoySklad(existing_order={"id": "already-there"})
     yandex = FakeYandex(order=_order())
     telegram = FakeTelegram()
@@ -125,7 +126,21 @@ def test_resumes_at_label_step_when_order_exists_but_label_was_never_confirmed_s
     assert yandex.label_calls == [(999, "149179260")]
     assert telegram.sent[0][0] == "-100123"
     kinds = [e["kind"] for e in log.recent()]
-    assert kinds == ["label_sent"]
+    assert kinds == ["label_sent", "assembly_confirmed"]
+
+
+def test_confirms_assembly_when_the_order_was_created_but_its_create_call_never_answered(tmp_path):
+    # MoySklad created the order, the POST timed out, we raised before
+    # confirming assembly; Market's resent ORDER_CREATED finds the order.
+    log = YandexMarketSyncLog(str(tmp_path / "ym.sqlite3"))
+    moysklad = FakeMoySklad(existing_order={"id": "already-there"})
+    yandex = FakeYandex(order=_order())
+    telegram = FakeTelegram()
+    process_new_order(order_id=999, campaign_id=149179260, moysklad=moysklad, yandex=yandex, telegram=telegram, telegram_chat_id="-100123", log=log)
+
+    assert moysklad.created is None
+    assert yandex.status_calls == [(999, "149179260", "PROCESSING", "READY_TO_SHIP")]
+    assert yandex.label_calls == [(999, "149179260")]
 
 
 def test_unknown_campaign_logs_error_and_does_nothing(tmp_path):

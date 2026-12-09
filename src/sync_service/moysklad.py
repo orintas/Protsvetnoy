@@ -27,6 +27,9 @@ class MoySkladClient:
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/json;charset=utf-8",
             },
+            # POST creates documents here: a retry after an unanswered one
+            # can create the same order/sale/payment twice.
+            retry_ambiguous_posts=False,
         )
 
     @property
