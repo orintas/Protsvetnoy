@@ -51,6 +51,19 @@ class OzonClient:
         for item in items:
             record(service="ozon", entity_type="offer.stock", entity_id=f"{warehouse_id}:{item['sku']}", action="update", after=item["count"])
 
+    def fbs_postings(self, *, since: str, to: str) -> list[dict[str, Any]]:
+        """Every FBS/rFBS posting taken into processing between since and to
+        (ISO 8601 UTC). /v3/posting/fbs/list was switched off (404 by
+        2026-12); v4 pages with a cursor instead of an offset."""
+        body: dict[str, Any] = {"dir": "ASC", "filter": {"since": since, "to": to}, "limit": 100}
+        postings: list[dict[str, Any]] = []
+        while True:
+            payload = self._client.post("/v4/posting/fbs/list", body)
+            postings.extend(p for p in payload.get("postings", []) if isinstance(p, dict))
+            if not payload.get("has_next") or not payload.get("cursor"):
+                return postings
+            body["cursor"] = payload["cursor"]
+
     def posting_details(self, posting_number: str) -> dict[str, Any] | None:
         """Full posting info — products (with offer_id/sku/quantity), status,
         substatus, delivery_method (including warehouse_id). Returns None if

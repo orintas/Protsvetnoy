@@ -10,11 +10,13 @@ from zoneinfo import ZoneInfo
 
 from .config import Settings
 from .error_log import ErrorLog
+from .moysklad import MoySkladClient
 from .ozon_client import OzonClient
 from .shift_closer import ShiftCloseLog
 from .shopify_client import ShopifyClient
 from .shopify_sync import ShopifySyncLog
 from .sync_log import SyncLog
+from .telegram_client import TelegramClient
 from .yandex_market_sync import YandexMarketSyncLog
 
 MOSCOW = ZoneInfo("Europe/Moscow")
@@ -191,15 +193,65 @@ def check_ozon_webhook(client: OzonClient | None) -> CheckResult:
     return CheckResult(name, label, applicable=True, ok=True, detail="")
 
 
-def _record(state: HealthState, errors: ErrorLog, result: CheckResult) -> None:
+# OZON's own MoySklad integration creates the customerorder for every
+# posting; it usually lands within ~5 minutes. Its OZON API key expires, and
+# then it silently stops — the MoySklad overview still says «Подключено»
+# (confirmed live 2026-12-08/09: 9 postings over ~1.5 days went missing
+# before anyone noticed).
+OZON_ORDER_MAX_DELAY_MINUTES = 60
+OZON_ORDER_LOOKBACK_DAYS = 3
+OZON_ORDER_IGNORED_STATUSES = {"cancelled", "not_accepted"}
+OZON_ORDERS_IN_MOYSKLAD = "ozon_orders_in_moysklad"
+
+
+def check_ozon_orders_in_moysklad(ozon: Any, moysklad: Any, now: datetime) -> CheckResult:
+    name, label = OZON_ORDERS_IN_MOYSKLAD, "Заказы OZON в МойСклад"
+    if ozon is None or moysklad is None:
+        return CheckResult(name, label, applicable=False, ok=True, detail="")
+    since = (now - timedelta(days=OZON_ORDER_LOOKBACK_DAYS)).astimezone(timezone.utc)
+    cutoff = (now - timedelta(minutes=OZON_ORDER_MAX_DELAY_MINUTES)).astimezone(timezone.utc)
+    try:
+        postings = ozon.fbs_postings(since=since.strftime("%Y-%m-%dT%H:%M:%SZ"), to=cutoff.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        due = [
+            str(p["posting_number"]) for p in postings
+            if p.get("posting_number") and p.get("status") not in OZON_ORDER_IGNORED_STATUSES
+        ]
+        existing = moysklad.existing_customer_order_names(due) if due else set()
+    except Exception:
+        # Not knowing isn't the same as knowing it's broken (OZON 429s, a
+        # MoySklad blip): keep the previous state, look again next tick.
+        return CheckResult(name, label, applicable=False, ok=True, detail="")
+    missing = [number for number in due if number not in existing]
+    if not missing:
+        return CheckResult(name, label, applicable=True, ok=True, detail="")
+    shown = ", ".join(missing[:10]) + (f" и ещё {len(missing) - 10}" if len(missing) > 10 else "")
+    detail = (
+        f"{label}: {len(missing)} отправл. OZON больше {OZON_ORDER_MAX_DELAY_MINUTES} мин без заказа в МойСклад ({shown}). "
+        "Проверьте интеграцию OZON в МойСклад: Онлайн-торговля → магазин Ozon → шестерёнка. "
+        "Если там «Нет подключения» — истёк API-ключ OZON, создайте новый (тип Admin) и вставьте его."
+    )
+    return CheckResult(name, label, applicable=True, ok=False, detail=detail)
+
+
+def _record(state: HealthState, errors: ErrorLog, result: CheckResult, *, notify: Any = None) -> None:
+    """notify(text): optional extra channel (Telegram) for the same
+    once-per-transition messages; its failure never blocks the journal."""
     if not result.applicable:
         return
     was_ok = state.was_ok(result.name)
+    message = None
     if not result.ok and was_ok is not False:
-        errors.add("health_check", result.detail or f"{result.label}: не работает")
+        message = result.detail or f"{result.label}: не работает"
+        errors.add("health_check", message)
     elif result.ok and was_ok is False:
-        errors.add("health_check", f"{result.label}: снова работает", level="info")
+        message = f"{result.label}: снова работает"
+        errors.add("health_check", message, level="info")
     state.set_ok(result.name, result.ok)
+    if message and notify is not None:
+        try:
+            notify(("⚠️ " if not result.ok else "✅ ") + message)
+        except Exception as error:
+            errors.add("health_check", f"{result.label}: не удалось отправить уведомление в Telegram: {error}")
 
 
 def run_once(settings: Settings, state: HealthState, errors: ErrorLog, *, now: datetime | None = None) -> list[CheckResult]:
@@ -225,14 +277,31 @@ def run_once(settings: Settings, state: HealthState, errors: ErrorLog, *, now: d
     ozon_client = None
     if settings.ozon_client_id and settings.ozon_api_key:
         ozon_client = OzonClient(client_id=settings.ozon_client_id, api_key=settings.ozon_api_key)
+    moysklad_client = None
+    if ozon_client is not None and settings.moysklad_token:
+        moysklad_client = MoySkladClient(base_url=settings.moysklad_base_url, token=settings.moysklad_token)
     try:
         results.append(check_ozon_webhook(ozon_client))
+        results.append(check_ozon_orders_in_moysklad(ozon_client, moysklad_client, now))
     finally:
         if ozon_client is not None:
             ozon_client.close()
+        if moysklad_client is not None:
+            moysklad_client.close()
+
+    telegram_notify = None
+    if settings.telegram_bot_token and settings.telegram_label_chat_id:
+        def telegram_notify(text: str) -> None:
+            telegram = TelegramClient(bot_token=settings.telegram_bot_token, proxy=settings.telegram_proxy_url)
+            try:
+                telegram.send_message(chat_id=settings.telegram_label_chat_id, text=text)
+            finally:
+                telegram.close()
 
     for result in results:
-        _record(state, errors, result)
+        # Only the OZON-orders check goes to the labels chat (the people
+        # handling OZON orders); the rest stay journal-only as before.
+        _record(state, errors, result, notify=telegram_notify if result.name == OZON_ORDERS_IN_MOYSKLAD else None)
     return results
 
 

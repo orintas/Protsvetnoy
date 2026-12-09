@@ -212,6 +212,16 @@ class MoySkladClient:
         rows = payload.get("rows", [])
         return rows[0] if rows and isinstance(rows[0], dict) else None
 
+    def existing_customer_order_names(self, names: list[str]) -> set[str]:
+        """Which of these names already have a customerorder. MoySklad ORs
+        repeated filters on the same field, so one request covers a chunk."""
+        found: set[str] = set()
+        for start in range(0, len(names), 40):
+            chunk = names[start:start + 40]
+            payload = self._client.get("/entity/customerorder", params={"filter": ";".join(f"name={name}" for name in chunk), "limit": 1000})
+            found.update(str(row.get("name")) for row in payload.get("rows", []) if isinstance(row, dict))
+        return found
+
     def update_customer_order_description(self, order_id: str, description: str, *, previous_description: str | None = None) -> dict[str, Any]:
         result = self._client.put(f"/entity/customerorder/{order_id}", {"description": description})
         record(service="moysklad", entity_type="customerorder.description", entity_id=result.get("name") or order_id, action="update",

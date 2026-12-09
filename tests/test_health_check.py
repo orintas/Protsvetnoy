@@ -7,6 +7,7 @@ from sync_service.health_check import (
     _heartbeat_check,
     _record,
     check_novicloud_sales,
+    check_ozon_orders_in_moysklad,
     check_ozon_webhook,
     check_shift_closer,
     check_shopify_catalog,
@@ -266,6 +267,11 @@ def test_run_once_returns_a_result_per_check(tmp_path, monkeypatch):
         shopify_api_version = "2026-07"
         ozon_client_id = ""
         ozon_api_key = ""
+        moysklad_token = ""
+        moysklad_base_url = ""
+        telegram_bot_token = ""
+        telegram_label_chat_id = ""
+        telegram_proxy_url = ""
 
     state = HealthState(str(tmp_path / "state.sqlite3"))
     errors = ErrorLog(str(tmp_path / "errors.sqlite3"))
@@ -273,7 +279,7 @@ def test_run_once_returns_a_result_per_check(tmp_path, monkeypatch):
     results = run_once(FakeSettings(), state, errors, now=NOW)
 
     names = {r.name for r in results}
-    assert names == {"novicloud_sales", "yandex_market_stock", "site_stock", "shopify_catalog", "shopify_stock", "shift_closer", "shopify_webhook", "ozon_webhook"}
+    assert names == {"novicloud_sales", "yandex_market_stock", "site_stock", "shopify_catalog", "shopify_stock", "shift_closer", "shopify_webhook", "ozon_webhook", "ozon_orders_in_moysklad"}
     # no Shopify/OZON credentials configured in FakeSettings — those two checks are simply not applicable
     assert next(r for r in results if r.name == "shopify_webhook").applicable is False
     assert next(r for r in results if r.name == "ozon_webhook").applicable is False
@@ -306,3 +312,81 @@ def test_check_shopify_stock_gives_the_first_morning_run_time_to_happen(tmp_path
     morning = datetime(2026, 10, 28, 6, 18, tzinfo=timezone.utc)  # 9:18 Moscow, last run was last night
     assert check_shopify_stock(log, morning).ok is True
     assert check_shopify_stock(log, morning + timedelta(minutes=30)).ok is False  # 9:48, still nothing
+
+
+class FakeOzonPostings:
+    def __init__(self, postings=None, error=None):
+        self.postings = postings or []
+        self.error = error
+        self.calls = []
+
+    def fbs_postings(self, *, since, to):
+        self.calls.append((since, to))
+        if self.error:
+            raise self.error
+        return self.postings
+
+
+class FakeMoySkladNames:
+    def __init__(self, existing=(), error=None):
+        self.existing = set(existing)
+        self.error = error
+
+    def existing_customer_order_names(self, names):
+        if self.error:
+            raise self.error
+        return {n for n in names if n in self.existing}
+
+
+def test_ozon_orders_check_passes_when_every_posting_has_an_order():
+    ozon = FakeOzonPostings([{"posting_number": "A-1", "status": "awaiting_deliver"}, {"posting_number": "A-2", "status": "delivered"}])
+    result = check_ozon_orders_in_moysklad(ozon, FakeMoySkladNames({"A-1", "A-2"}), NOW)
+    assert result.applicable and result.ok
+    # only postings at least an hour old are asked for
+    assert ozon.calls == [("2026-09-26T12:00:00Z", "2026-09-29T11:00:00Z")]
+
+
+def test_ozon_orders_check_names_the_missing_postings_and_ignores_cancelled():
+    # 2026-12-08: the integration's OZON key expired and 9 postings never
+    # reached MoySklad while its overview kept saying «Подключено».
+    ozon = FakeOzonPostings([
+        {"posting_number": "A-1", "status": "awaiting_deliver"},
+        {"posting_number": "A-2", "status": "awaiting_packaging"},
+        {"posting_number": "A-3", "status": "cancelled"},
+    ])
+    result = check_ozon_orders_in_moysklad(ozon, FakeMoySkladNames({"A-1"}), NOW)
+    assert result.applicable and not result.ok
+    assert "A-2" in result.detail and "A-3" not in result.detail
+    assert "API-ключ" in result.detail
+
+
+def test_ozon_orders_check_skips_a_tick_when_it_cannot_look():
+    result = check_ozon_orders_in_moysklad(FakeOzonPostings(error=RuntimeError("HTTP 429")), FakeMoySkladNames(), NOW)
+    assert result.applicable is False
+    result = check_ozon_orders_in_moysklad(FakeOzonPostings([{"posting_number": "A-1", "status": "delivering"}]), FakeMoySkladNames(error=RuntimeError("502")), NOW)
+    assert result.applicable is False
+
+
+def test_record_sends_telegram_once_per_transition(tmp_path):
+    state = HealthState(str(tmp_path / "state.sqlite3"))
+    errors = ErrorLog(str(tmp_path / "errors.sqlite3"))
+    sent = []
+    broken = CheckResult("ozon_orders_in_moysklad", "Заказы OZON в МойСклад", applicable=True, ok=False, detail="2 отправл. без заказа")
+    fixed = CheckResult("ozon_orders_in_moysklad", "Заказы OZON в МойСклад", applicable=True, ok=True, detail="")
+    for result in (broken, broken, fixed, fixed):
+        _record(state, errors, result, notify=sent.append)
+    assert sent == ["⚠️ 2 отправл. без заказа", "✅ Заказы OZON в МойСклад: снова работает"]
+
+
+def test_record_keeps_the_journal_when_telegram_fails(tmp_path):
+    state = HealthState(str(tmp_path / "state.sqlite3"))
+    errors = ErrorLog(str(tmp_path / "errors.sqlite3"))
+
+    def failing(text):
+        raise RuntimeError("telegram down")
+
+    _record(state, errors, CheckResult("x", "X", applicable=True, ok=False, detail="X сломан"), notify=failing)
+    assert state.was_ok("x") is False
+    messages = [e["message"] for e in errors.recent()]
+    assert "X сломан" in messages
+    assert any("telegram down" in m for m in messages)
