@@ -128,6 +128,15 @@ def _format_address(order: dict[str, Any]) -> str:
     return ", ".join(str(part) for part in parts if part)
 
 
+def _format_shipping(order: dict[str, Any]) -> str:
+    """The order's «Доставка» line in Shopify admin: carrier and pickup
+    point, e.g. "Unisend: 1. CUP - Upės g. 9, Vilnius" (shipping_lines[].title,
+    set by the NoParcels app). Shown right under the order number so the
+    logistics company is visible at a glance in MoySklad."""
+    titles = [str(line.get("title")).strip() for line in order.get("shipping_lines") or [] if line.get("title")]
+    return "; ".join(title for title in titles if title)
+
+
 def _format_discount_codes(order: dict[str, Any]) -> str:
     """Promo codes actually applied to the order (order["discount_codes"]) —
     surfaced in the document description alongside the per-position
@@ -258,7 +267,10 @@ def process_new_order(*, order: dict[str, Any], moysklad: MoySkladClient, log: S
 
         address = _format_address(order)
         discount_codes = _format_discount_codes(order)
+        shipping = _format_shipping(order)
         description_lines = [order_name]
+        if shipping:
+            description_lines.append(f"Доставка: {shipping}")
         if address:
             description_lines.append(f"Адрес доставки: {address}")
         if discount_codes:

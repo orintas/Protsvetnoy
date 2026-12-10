@@ -380,3 +380,21 @@ def test_process_new_order_is_safe_against_concurrent_duplicate_webhooks(tmp_pat
         t.join()
 
     assert len(moysklad.created_calls) == 1
+
+
+def test_description_shows_the_shipping_method_right_after_the_order_number(tmp_path):
+    log = ShopifySyncLog(str(tmp_path / "s.sqlite3"))
+    moysklad = FakeMoySklad(products={"ABC": _product("ABC")}, stock_by_store={MAIN_STORE_ID: [{"code": "ABC", "quantity": 5}]})
+    order = {**_order(), "shipping_lines": [{"title": "Unisend: 1. CUP - Upės g. 9, Vilnius", "price": "2.49"}]}
+    process_new_order(order=order, moysklad=moysklad, log=log)
+    lines = moysklad.created["description"].split("\n")
+    assert lines[0] == "#7775"
+    assert lines[1] == "Доставка: Unisend: 1. CUP - Upės g. 9, Vilnius"
+    assert lines[2].startswith("Адрес доставки: ")
+
+
+def test_description_has_no_shipping_line_when_the_order_has_none(tmp_path):
+    log = ShopifySyncLog(str(tmp_path / "s.sqlite3"))
+    moysklad = FakeMoySklad(products={"ABC": _product("ABC")}, stock_by_store={MAIN_STORE_ID: [{"code": "ABC", "quantity": 5}]})
+    process_new_order(order={**_order(), "shipping_lines": []}, moysklad=moysklad, log=log)
+    assert "Доставка:" not in moysklad.created["description"]
