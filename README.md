@@ -74,8 +74,13 @@ The `tilda-sync-worker` writes a per-store stock snapshot from the five Russian
 MoySklad warehouses every 10 minutes and serves it to the storefront at
 `https://protsvetnoy.us/api/site/stock.json`. Available quantities are
 `stock - reserve`; zero-stock products are omitted. The same worker sends
-CommerceML stock updates to Tilda when enabled. It does not update prices;
-configure Tilda's connector to update stock only.
+CommerceML stock updates to Tilda when enabled, together with the
+**"Цена ритэйл"** price (the shop/Shopify price) under the price type id
+`protsvetnoy-retail`. Tilda applies it only with «Обновлять цены» checked and
+«ID цены в системе учета» = `protsvetnoy-retail` in the catalog's
+"Синхронизация через CommerceML → Дополнительные настройки" (leave «ID старой
+цены» empty). Products without a retail price are sent without `<Цены>`, so
+Tilda keeps its own price for them.
 
 Before enabling regular stock uploads, set `TILDA_CML_LOGIN` to the Tilda
 project ID and `TILDA_CML_PASSWORD` to the CommerceML connector password, then
@@ -368,6 +373,20 @@ from MoySklad rather than the malls' Telegram chat.
 
 `offerId` in Yandex Market orders matches the MoySklad product `article`/
 `code` directly, so no extra SKU mapping table is required.
+
+### Price sync
+
+The same `yandex-market-stock-sync-worker` pushes prices every 30 minutes
+(during the same 09–22 window) from MoySklad to the business-level price
+every store shows (`src/sync_service/yandex_market_price_sync.py`, `POST
+/v2/businesses/{id}/offer-prices/updates`): price = **"Цена на ЯМаркет"**,
+strikethrough (`discountBase`) = **"Цена Ритейл +100%"** when that's a 5–95%
+discount. Only offers whose price changed since the last push are sent
+(`data/yandex_market_prices.sqlite3`); offers without a "Цена на ЯМаркет" are
+left alone. OZON's price type is "Цена на ОЗОН" (renamed from "Цена
+интернет" on 2026-12-14). Until then Market copied OZON prices through the
+K50-Ecom Ozon integration in the Market cabinet — its «Цены» box is now
+unchecked; turning it back on would fight this sync.
 
 ### Stock sync
 

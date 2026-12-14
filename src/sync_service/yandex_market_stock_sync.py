@@ -243,12 +243,44 @@ def run_once(
     return retryable
 
 
+PRICE_SYNC_INTERVAL = timedelta(minutes=30)
+
+
+def run_price_sync(settings: Settings, log: YandexMarketSyncLog, cache: AssortmentCache, state: Any, outage: OutageTracker) -> None:
+    """«Цена на ЯМаркет» from MoySklad -> Market. Runs from this worker so
+    it reuses the assortment the stock sync keeps; its own failures are
+    logged here and never stop the stock sync."""
+    from .yandex_market_price_sync import sync_prices
+
+    moysklad = MoySkladClient(base_url=settings.moysklad_base_url, token=settings.moysklad_token)
+    yandex = YandexMarketClient(
+        base_url=settings.yandex_market_base_url,
+        api_key=settings.yandex_market_api_key,
+        business_id=settings.yandex_market_business_id,
+    )
+    try:
+        changes = sync_prices(moysklad, yandex, cache, state)
+        log.add("price_sync", "success", f"Цены: {_changes_summary(changes)}", None, {"changes": changes})
+        outage.succeeded()
+    except Exception as error:
+        log.add("price_sync", "error", f"Ошибка синхронизации цен: {error}", None)
+        outage.failed(error, context="Ошибка синхронизации цен с Яндекс.Маркетом")
+    finally:
+        moysklad.close()
+        yandex.close()
+
+
 def worker() -> None:
+    from .yandex_market_price_sync import PriceState
+
     settings = Settings.from_env()
     log = YandexMarketSyncLog()
     cache = AssortmentCache()
     errors = ErrorLog()
     outages: dict[str, OutageTracker] = {}
+    price_state = PriceState()
+    price_outage = OutageTracker(errors, "yandex_market_price_sync")
+    last_price_sync: datetime | None = None
     while True:
         now = datetime.now(MOSCOW)
         if STOCK_SYNC_START_HOUR <= now.hour < STOCK_SYNC_END_HOUR:
@@ -259,6 +291,9 @@ def worker() -> None:
                     run_once(settings, log, cache, errors, outages=outages, only=failed)
             except Exception as error:
                 errors.log_exception("yandex_market_stock_sync_worker", error, context="Ошибка синхронизации остатков с Яндекс.Маркетом")
+            if last_price_sync is None or now - last_price_sync >= PRICE_SYNC_INTERVAL:
+                last_price_sync = now
+                run_price_sync(settings, log, cache, price_state, price_outage)
         else:
             # An evening failure must not count the closed hours as outage.
             outages.clear()

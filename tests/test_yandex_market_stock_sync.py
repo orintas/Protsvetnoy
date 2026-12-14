@@ -261,6 +261,7 @@ def test_worker_retries_only_the_failed_campaigns_once_before_the_normal_pause(m
     monkeypatch.setattr(stock_module, "datetime", type("D", (real_datetime,), {"now": classmethod(lambda cls, tz=None: real_datetime(2026, 11, 25, 12, tzinfo=tz))}))
     runs, sleeps = [], []
     monkeypatch.setattr(stock_module, "run_once", lambda *a, only=None, **k: runs.append(only) or {"149179260"})
+    monkeypatch.setattr(stock_module, "run_price_sync", lambda *a, **k: None)
 
     def sleep(seconds):
         sleeps.append(seconds)

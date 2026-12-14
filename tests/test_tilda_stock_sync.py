@@ -54,8 +54,8 @@ def test_stock_document_lists_only_site_products_in_stock():
     assert document == {"updated": "2026-11-02T14:10:00+03:00", "items": {"RB003": {"main": 2, "riviera": 1}}}
 
 
-def test_commerceml_files_carry_code_as_both_ids_and_no_prices():
-    products = [{"code": "RB003", "name": "Цветочная <Оранжерея> & Ко"}]
+def test_commerceml_files_carry_code_as_both_ids_and_the_retail_price():
+    products = [{"code": "RB003", "name": "Цветочная <Оранжерея> & Ко", "price": 4590.0}]
     catalog = ET.fromstring(import_xml(products, NOW))
     product = catalog.find("Каталог/Товары/Товар")
     assert catalog.find("Каталог").get("СодержитТолькоИзменения") == "true"
@@ -65,7 +65,23 @@ def test_commerceml_files_carry_code_as_both_ids_and_no_prices():
     offers = ET.fromstring(offers_xml(products + [{"code": "LG042", "name": "x"}], {"RB003": 7}, NOW))
     rows = offers.findall("ПакетПредложений/Предложения/Предложение")
     assert [(r.findtext("Ид"), r.findtext("Количество")) for r in rows] == [("RB003", "7"), ("LG042", "0")]
-    assert offers.find(".//Цены") is None
+    assert offers.findtext("ПакетПредложений/ТипыЦен/ТипЦены/Ид") == stock_module.PRICE_TYPE_ID
+    assert rows[0].findtext("Цены/Цена/ЦенаЗаЕдиницу") == "4590.00"
+    assert rows[0].findtext("Цены/Цена/ИдТипаЦены") == stock_module.PRICE_TYPE_ID
+    # No retail price -> no <Цены>, so Tilda keeps its own price instead of 0.
+    assert rows[1].find("Цены") is None
+
+
+def test_site_products_take_the_retail_price_type():
+    moysklad = FakeMoySklad(products=[
+        {"code": "RB003", "name": "Оранжерея", "salePrices": [
+            {"value": 459000, "priceType": {"name": "Цена ритэйл"}}, {"value": 999900, "priceType": {"name": "Цена на ОЗОН"}}]},
+        {"code": "LG042", "name": "Парусник"},
+    ])
+    assert stock_module.site_products(moysklad) == [
+        {"code": "LG042", "name": "Парусник", "price": 0.0},
+        {"code": "RB003", "name": "Оранжерея", "price": 4590.0},
+    ]
 
 
 def _settings(enabled):

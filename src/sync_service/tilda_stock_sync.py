@@ -47,8 +47,25 @@ def is_site_code(code: str) -> bool:
     return bool(code) and not code.endswith("e")
 
 
-def site_products(moysklad: MoySkladClient) -> list[dict[str, str]]:
-    products = [{"code": str(p.get("code") or ""), "name": str(p.get("name") or "")} for p in moysklad.products_by_group(SITE_GROUP_ID)]
+# The site sells at the shop price — the same price type Shopify and the
+# stores use. Sent with the stock since 2026-12-14; before that Tilda's
+# prices were kept by hand and had drifted (30 of the 140 products in stock
+# were below it, 15 above).
+SITE_PRICE_TYPE_NAME = "Цена ритэйл"
+
+
+def _retail_price(product: dict[str, Any]) -> float:
+    for entry in product.get("salePrices") or []:
+        if ((entry.get("priceType") or {}).get("name")) == SITE_PRICE_TYPE_NAME:
+            return round((entry.get("value") or 0) / 100, 2)
+    return 0.0
+
+
+def site_products(moysklad: MoySkladClient) -> list[dict[str, Any]]:
+    products = [
+        {"code": str(p.get("code") or ""), "name": str(p.get("name") or ""), "price": _retail_price(p)}
+        for p in moysklad.products_by_group(SITE_GROUP_ID)
+    ]
     return sorted((p for p in products if is_site_code(p["code"])), key=lambda p: p["code"])
 
 
@@ -101,7 +118,7 @@ def _product_ids(code: str) -> str:
     return f"<Ид>{code}</Ид><Артикул>{code}</Артикул>"
 
 
-def import_xml(products: list[dict[str, str]], now: datetime) -> bytes:
+def import_xml(products: list[dict[str, Any]], now: datetime) -> bytes:
     """Minimal catalog: just enough for Tilda to match each offer to a product.
     СодержитТолькоИзменения keeps a product that isn't listed from being
     treated as removed."""
@@ -115,22 +132,39 @@ def import_xml(products: list[dict[str, str]], now: datetime) -> bytes:
     return body.encode("utf-8")
 
 
-def offers_xml(products: list[dict[str, str]], quantities: dict[str, int], now: datetime) -> bytes:
-    """Stock only — no <Цены>: prices are kept by hand in Tilda."""
+PRICE_TYPE_ID = "protsvetnoy-retail"
+
+
+def _price_xml(price: float) -> str:
+    """No <Цены> at all for a product without a retail price, so Tilda keeps
+    the price it has instead of showing 0."""
+    if not price or price <= 0:
+        return ""
+    value = f"{price:.2f}"
+    return (
+        f"<Цены><Цена><Представление>{value} RUB за шт</Представление><ИдТипаЦены>{PRICE_TYPE_ID}</ИдТипаЦены>"
+        f"<ЦенаЗаЕдиницу>{value}</ЦенаЗаЕдиницу><Валюта>RUB</Валюта><Единица>шт</Единица><Коэффициент>1</Коэффициент></Цена></Цены>"
+    )
+
+
+def offers_xml(products: list[dict[str, Any]], quantities: dict[str, int], now: datetime) -> bytes:
+    """Stock and the retail price («Цена ритэйл»)."""
     rows = "".join(
-        f"<Предложение>{_product_ids(p['code'])}<Наименование>{escape(p['name'])}</Наименование><Количество>{quantities.get(p['code'], 0)}</Количество></Предложение>\n"
+        f"<Предложение>{_product_ids(p['code'])}<Наименование>{escape(p['name'])}</Наименование>{_price_xml(p.get('price') or 0)}"
+        f"<Количество>{quantities.get(p['code'], 0)}</Количество></Предложение>\n"
         for p in products
     )
     body = (
         _header(now)
         + f'<ПакетПредложений СодержитТолькоИзменения="true"><Ид>{CATALOG_ID}#offers</Ид><Наименование>Остатки</Наименование>'
         + f"<ИдКаталога>{CATALOG_ID}</ИдКаталога><ИдКлассификатора>{CLASSIFIER_ID}</ИдКлассификатора>\n"
+        + f"<ТипыЦен><ТипЦены><Ид>{PRICE_TYPE_ID}</Ид><Наименование>{SITE_PRICE_TYPE_NAME}</Наименование><Валюта>RUB</Валюта></ТипЦены></ТипыЦен>\n"
         + f"<Предложения>\n{rows}</Предложения>\n</ПакетПредложений>\n</КоммерческаяИнформация>\n"
     )
     return body.encode("utf-8")
 
 
-def push_to_tilda(settings: Settings, products: list[dict[str, str]], quantities: dict[str, int], now: datetime) -> list[dict[str, Any]]:
+def push_to_tilda(settings: Settings, products: list[dict[str, Any]], quantities: dict[str, int], now: datetime) -> list[dict[str, Any]]:
     """One full CommerceML exchange; returns what Tilda answered at each step."""
     client = TildaCommerceMLClient(login=settings.tilda_cml_login, password=settings.tilda_cml_password, url=settings.tilda_cml_url)
     try:
@@ -180,7 +214,7 @@ def run_once(settings: Settings, log: YandexMarketSyncLog, state: AssortmentCach
 
 def push_test(settings: Settings, codes: list[str], log: YandexMarketSyncLog) -> list[dict[str, Any]]:
     """The agreed first run: a package with just these products (RB003), to
-    check in Tilda that only its stock changed — price, name and photos
+    check in Tilda that only its stock and price changed — name and photos
     untouched. Doesn't touch the diff state the regular run keeps."""
     now = datetime.now(MOSCOW)
     moysklad = MoySkladClient(base_url=settings.moysklad_base_url, token=settings.moysklad_token)

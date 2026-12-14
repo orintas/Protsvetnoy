@@ -130,6 +130,20 @@ class YandexMarketClient:
         record(service="yandex_market", entity_type="offer.price", entity_id=None, action="update", after={"count": len(offers)})
         return result
 
+    def update_business_prices(self, items: list[dict[str, Any]]) -> dict[str, Any]:
+        """items: [{"offer_id": ..., "value": float, "discount_base": float | None}, ...] (max 500).
+
+        Business-level price — the one every store of the cabinet shows (the
+        stores have no prices of their own). A missing discount_base drops
+        the strikethrough."""
+        offers = []
+        for item in items:
+            price: dict[str, Any] = {"value": item["value"], "currencyId": "RUR"}
+            if item.get("discount_base"):
+                price["discountBase"] = item["discount_base"]
+            offers.append({"offerId": item["offer_id"], "price": price})
+        return self._client.post(f"/v2/businesses/{self._business_id}/offer-prices/updates", {"offers": offers})
+
     def get_order_label(self, order_id: int, *, campaign_id: str) -> bytes:
         """PDF with the shipping label(s) for every box in the order."""
         return self._client.get_bytes(f"/v2/campaigns/{campaign_id}/orders/{order_id}/delivery/labels")
