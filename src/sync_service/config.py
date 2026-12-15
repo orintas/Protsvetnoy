@@ -42,6 +42,7 @@ class Settings:
     tilda_cml_url: str
     tilda_stock_sync_enabled: bool
     tilda_webhook_secret: str
+    yandex_delivery_api_key: str
     telegram_site_pickup_chat_id: str
     telegram_site_delivery_chat_id: str
     dry_run: bool
@@ -96,6 +97,7 @@ class Settings:
             tilda_cml_url=os.getenv("TILDA_CML_URL", "https://store.tilda.cc/connectors/commerceml/"),
             tilda_stock_sync_enabled=os.getenv("TILDA_STOCK_SYNC_ENABLED", "false").lower() in {"1", "true", "yes"},
             tilda_webhook_secret=os.getenv("TILDA_WEBHOOK_SECRET", ""),
+            yandex_delivery_api_key=os.getenv("YANDEX_DOSTAVKA_API_KEY", ""),
             # Site orders go to the marketplace-label chat unless a chat of their own is set.
             telegram_site_pickup_chat_id=os.getenv("TELEGRAM_SITE_PICKUP_CHAT_ID") or os.getenv("TELEGRAM_LABEL_CHAT_ID", ""),
             telegram_site_delivery_chat_id=os.getenv("TELEGRAM_SITE_DELIVERY_CHAT_ID") or os.getenv("TELEGRAM_LABEL_CHAT_ID", ""),

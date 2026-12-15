@@ -34,8 +34,9 @@ DELIVERY_SERVICE_ID = "6c327f06-15a6-11e4-9288-002590a28eca"  # "Доставк�
 # Counterparty "groups" in the MoySklad UI are tags (lowercase).
 COUNTERPARTY_TAG = "сайт"
 
-# Pickup option text in the Tilda cart (agreed with the Tilda side) -> store
-# key. Matched by these words anywhere in the option, case-insensitively;
+# Pickup point in the Tilda cart -> store key. The option itself is only
+# "Самовывоз из магазина Цветной"; the store is named in delivery_address
+# (seen on real order 2053316801). Matched by these words, case-insensitively;
 # everything else (Яндекс Доставка: курьер, ПВЗ, постамат) ships from "main".
 PICKUP_WORDS: dict[str, str] = {
     "авиапарк": "aviapark",
@@ -62,8 +63,11 @@ def _normalize(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").replace("\xa0", " ")).strip().lower()
 
 
-def store_key_for_delivery(delivery: str) -> str:
+def store_key_for_delivery(delivery: str, address: str = "") -> str:
     normalized = _normalize(delivery)
+    # Only for pickup: a courier address may well mention the same places.
+    if "самовывоз" in normalized:
+        normalized += " " + _normalize(address)
     for word, key in PICKUP_WORDS.items():
         if word in normalized:
             return key
@@ -328,7 +332,7 @@ def process_order(
     payment = data.get("payment") if isinstance(data.get("payment"), dict) else {}
     products = _products(payment)
     buyer = _buyer(data)
-    store_key = store_key_for_delivery(str(payment.get("delivery") or ""))
+    store_key = store_key_for_delivery(str(payment.get("delivery") or ""), str(payment.get("delivery_address") or ""))
 
     existing = moysklad.customer_order_by_external_code(external_code)
     if existing is None:

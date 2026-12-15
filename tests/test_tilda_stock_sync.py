@@ -129,6 +129,7 @@ def test_run_once_pushes_totals_of_all_stores_and_logs_changes(tmp_path, monkeyp
 
 
 def test_worker_retries_a_gateway_outage_once_early_then_keeps_its_normal_pace(tmp_path, monkeypatch):
+    import sync_service.tilda_label_sync as label_module
     import sync_service.tilda_order_sync as order_module
     from sync_service.error_log import ErrorLog
     from sync_service.http import ApiError
@@ -139,6 +140,7 @@ def test_worker_retries_a_gateway_outage_once_early_then_keeps_its_normal_pace(t
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(stock_module.Settings, "from_env", classmethod(lambda cls: _settings(False)))
     monkeypatch.setattr(order_module, "retry_pending", lambda *a: None)
+    monkeypatch.setattr(label_module, "poll", lambda *a: None)
     clock, runs = [0.0], []
     monkeypatch.setattr(stock_module.time, "monotonic", lambda: clock[0])
 

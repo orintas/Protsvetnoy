@@ -67,6 +67,8 @@ jobs:
             sed -i "s#^PLANFIX_BASE_URL=.*#PLANFIX_BASE_URL=${{ secrets.PLANFIX_BASE_URL }}#" .env
             grep -q '^PLANFIX_WEBHOOK_SECRET=' .env || echo 'PLANFIX_WEBHOOK_SECRET=' >> .env
             sed -i "s#^PLANFIX_WEBHOOK_SECRET=.*#PLANFIX_WEBHOOK_SECRET=${{ secrets.PLANFIX_WEBHOOK_SECRET }}#" .env
+            grep -q '^YANDEX_DOSTAVKA_API_KEY=' .env || echo 'YANDEX_DOSTAVKA_API_KEY=' >> .env
+            if [ -n "${{ secrets.YANDEX_DOSTAVKA_API_KEY }}" ]; then sed -i "s#^YANDEX_DOSTAVKA_API_KEY=.*#YANDEX_DOSTAVKA_API_KEY=${{ secrets.YANDEX_DOSTAVKA_API_KEY }}#" .env; fi
             # T-Bank acquiring: tokens are only written when the secret is set,
             # so an unset secret never blanks a value entered on the VPS by hand.
             grep -q '^TBANK_API_KEY=' .env || echo 'TBANK_API_KEY=' >> .env

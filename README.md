@@ -99,7 +99,9 @@ same value as `TILDA_WEBHOOK_SECRET`. Accepted orders are durably queued,
 created in MoySklad with product reservations, and retried if processing
 fails. Notifications go to the marketplaces' label chat (`TELEGRAM_LABEL_CHAT_ID`);
 `TELEGRAM_SITE_PICKUP_CHAT_ID` / `TELEGRAM_SITE_DELIVERY_CHAT_ID` optionally
-route pickup or delivery orders to another chat. All related events appear in the site's dashboard log.
+route pickup or delivery orders to another chat. With `YANDEX_DOSTAVKA_API_KEY`
+set, the worker also sends each delivery order's Яндекс Доставка label (PDF,
+100×150 mm) there, and warns if a delivery order never arrived by webhook. All related events appear in the site's dashboard log.
 
 ## Novicloud sales/returns sync (retaildemand / retailsalesreturn)
 

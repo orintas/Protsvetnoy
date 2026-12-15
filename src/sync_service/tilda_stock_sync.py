@@ -235,6 +235,7 @@ def push_test(settings: Settings, codes: list[str], log: YandexMarketSyncLog) ->
 
 def worker() -> None:
     """Round the clock, unlike the marketplaces — the site sells at night too."""
+    from .tilda_label_sync import POLL_INTERVAL_SECONDS as LABEL_INTERVAL_SECONDS, poll as poll_labels
     from .tilda_order_sync import TildaOrderQueue, retry_pending
 
     settings = Settings.from_env()
@@ -243,7 +244,9 @@ def worker() -> None:
     queue = TildaOrderQueue()
     errors = ErrorLog()
     outage = OutageTracker(errors, "tilda_stock_sync")
+    label_outage = OutageTracker(errors, "tilda_label_sync")
     last_stock_run: float | None = None
+    last_label_run: float | None = None
     interval = SYNC_INTERVAL_SECONDS
     while True:
         if last_stock_run is None or time.monotonic() - last_stock_run >= interval:
@@ -265,4 +268,11 @@ def worker() -> None:
             retry_pending(settings, queue, log, errors)
         except Exception as error:
             errors.log_exception("tilda_order_sync", error, context="Ошибка повторной обработки заказов с сайта")
+        if last_label_run is None or time.monotonic() - last_label_run >= LABEL_INTERVAL_SECONDS:
+            last_label_run = time.monotonic()
+            try:
+                poll_labels(settings, log, errors)
+                label_outage.succeeded()
+            except Exception as error:
+                label_outage.failed(error, context="Ошибка получения стикеров Яндекс Доставки для заказов сайта")
         time.sleep(WORKER_TICK_SECONDS)
