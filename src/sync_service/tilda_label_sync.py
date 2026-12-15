@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .config import Settings
 from .error_log import ErrorLog
 from .label_caption import build_caption
+from .moysklad import MoySkladClient
 from .telegram_client import TelegramClient
 from .yandex_delivery_client import YandexDeliveryClient
+from .yandex_market_order_sync import LABEL_LINK_ATTRIBUTE_ID, LABELS_BASE_URL
 from .yandex_market_sync import YandexMarketSyncLog
 
 POLL_INTERVAL_SECONDS = 120
@@ -15,6 +19,24 @@ LOOKBACK = timedelta(days=7)
 # How long a paid order may take to arrive by webhook, and a label to become
 # printable, before staff are told to act by hand.
 GRACE = timedelta(minutes=30)
+
+
+def label_signature(request_id: str, secret: str) -> str:
+    """Same idea as yandex_market_order_sync.label_link_signature: the web
+    interface has no auth, so only signed label links are served."""
+    return hmac.new(secret.encode(), f"site:{request_id}".encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def label_url(request_id: str, secret: str) -> str:
+    return f"{LABELS_BASE_URL}/site/{request_id}/{label_signature(request_id, secret)}.pdf"
+
+
+def _link_label(*, order_id: str, request_id: str, moysklad: MoySkladClient, secret: str, log: YandexMarketSyncLog) -> None:
+    order = moysklad.customer_order_by_external_code(f"tilda-{order_id}")
+    if order is None:  # deleted by hand
+        return
+    moysklad.update_customer_order_link_attribute(str(order["id"]), LABEL_LINK_ATTRIBUTE_ID, label_url(request_id, secret))
+    log.add("label_linked", "success", f"Заказ {order_id}: ссылка на стикер сохранена в МойСклад", order_id)
 
 
 def _created_at(request: dict[str, Any]) -> datetime | None:
@@ -36,8 +58,10 @@ def _warn_once(kind: str, order_id: str, message: str, *, telegram: TelegramClie
     errors.add("tilda_label_sync", message)
 
 
-def run_once(*, delivery: YandexDeliveryClient, telegram: TelegramClient, chat_id: str, log: YandexMarketSyncLog, errors: ErrorLog, now: datetime | None = None) -> None:
-    """Sends the Яндекс Доставка label of each site order to the label chat.
+def run_once(*, delivery: YandexDeliveryClient, moysklad: MoySkladClient, link_secret: str, telegram: TelegramClient, chat_id: str, log: YandexMarketSyncLog, errors: ErrorLog, now: datetime | None = None) -> None:
+    """Sends the Яндекс Доставка label of each site order to the label chat and
+    links it from the MoySklad order ("Ссылка на этикетку"), where the main
+    warehouse prints from.
 
     Tilda creates the delivery request itself after payment, under the same
     number as the site order (operator_request_id), so requests are matched
@@ -48,7 +72,7 @@ def run_once(*, delivery: YandexDeliveryClient, telegram: TelegramClient, chat_i
     for request in delivery.requests_created(since=now - LOOKBACK, until=now + timedelta(minutes=5)):
         order_id = str(((request.get("request") or {}).get("info") or {}).get("operator_request_id") or "")
         status = str((request.get("state") or {}).get("status") or "")
-        if not order_id or status.startswith("CANCEL") or log.has_success("label_sent", order_id):
+        if not order_id or status.startswith("CANCEL") or (log.has_success("label_sent", order_id) and log.has_success("label_linked", order_id)):
             continue
         created = _created_at(request)
         overdue = created is not None and now - created > GRACE
@@ -57,6 +81,15 @@ def run_once(*, delivery: YandexDeliveryClient, telegram: TelegramClient, chat_i
                 _warn_once("order_not_received", order_id,
                            f"Заказ с сайта №{order_id} есть в Яндекс Доставке, но не пришёл в МойСклад. Проверьте Webhook в Tilda и заведите заказ вручную.",
                            telegram=telegram, chat_id=chat_id, log=log, errors=errors)
+            continue
+        if not log.has_success("label_linked", order_id):
+            try:
+                _link_label(order_id=order_id, request_id=request["request_id"], moysklad=moysklad, secret=link_secret, log=log)
+            except Exception as error:  # retried on the next poll; must not hold up the Telegram label
+                if overdue:
+                    _warn_once("label_link_failed", order_id, f"Заказ с сайта №{order_id}: не удалось записать ссылку на стикер в МойСклад: {error}",
+                               telegram=telegram, chat_id=chat_id, log=log, errors=errors)
+        if log.has_success("label_sent", order_id):
             continue
         try:
             pdf = delivery.label(request["request_id"])
@@ -80,8 +113,10 @@ def poll(settings: Settings, log: YandexMarketSyncLog, errors: ErrorLog) -> None
         return
     delivery = YandexDeliveryClient(api_key=settings.yandex_delivery_api_key)
     telegram = TelegramClient(bot_token=settings.telegram_bot_token, proxy=settings.telegram_proxy_url)
+    moysklad = MoySkladClient(base_url=settings.moysklad_base_url, token=settings.moysklad_token)
     try:
-        run_once(delivery=delivery, telegram=telegram, chat_id=chat_id, log=log, errors=errors)
+        run_once(delivery=delivery, moysklad=moysklad, link_secret=settings.yandex_delivery_api_key, telegram=telegram, chat_id=chat_id, log=log, errors=errors)
     finally:
         delivery.close()
+        moysklad.close()
         telegram.close()

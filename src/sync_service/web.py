@@ -35,9 +35,11 @@ from .shopify_sync import ShopifySyncLog
 from .shopify_warehouses import ShopifyWarehouseConfig, available_warehouses
 from .sync_log import SyncLog
 from .telegram_client import TelegramClient
+from .tilda_label_sync import label_signature
 from .tilda_order_sync import TildaOrderQueue, has_valid_key, is_test_request, order_id_of, parse_webhook_body, process_queued, redact_key
 from .tilda_stock_sync import STOCK_JSON_PATH
 from .yandex_market import YandexMarketClient
+from .yandex_delivery_client import YandexDeliveryClient
 from .yandex_market_order_sync import LABEL_LINK_CAMPAIGNS, handle_order_cancelled, label_link_signature, notify_courier_arrived, process_new_order, retry_label_if_missing, sync_order_delivery_state
 from .yandex_market_sync import YandexMarketSyncLog
 from .yandex_market_webhook import handle_notification, is_allowed_ip
@@ -105,6 +107,26 @@ def _yandex_market_label(path, start_response):
     finally:
         yandex.close()
     start_response("200 OK", [("Content-Type", "application/pdf"), ("Content-Disposition", f'inline; filename="{order_id}.pdf"')])
+    return [label_pdf]
+
+
+SITE_LABEL_PATH_PATTERN = re.compile(r"/labels/site/([0-9A-Za-z-]+)/([0-9a-f]{32})\.pdf")
+
+
+def _site_label(path, start_response):
+    """Яндекс Доставка label of a protsvetnoy.com order, linked from its
+    MoySklad order (see tilda_label_sync) — fetched live on every open."""
+    settings = Settings.from_env()
+    match = SITE_LABEL_PATH_PATTERN.fullmatch(path)
+    if match is None or not settings.yandex_delivery_api_key or not hmac.compare_digest(match.group(2), label_signature(match.group(1), settings.yandex_delivery_api_key)):
+        start_response("404 Not Found", [("Content-Type", "text/plain; charset=utf-8")])
+        return [b"Not found"]
+    delivery = YandexDeliveryClient(api_key=settings.yandex_delivery_api_key)
+    try:
+        label_pdf = delivery.label(match.group(1))
+    finally:
+        delivery.close()
+    start_response("200 OK", [("Content-Type", "application/pdf"), ("Content-Disposition", f'inline; filename="{match.group(1)}.pdf"')])
     return [label_pdf]
 
 
@@ -938,7 +960,7 @@ const shopifyKindLabels={catalog_created:'Товар создан',catalog_updat
 createLogSection({target:'shopify-sync-log',endpoint:'/api/shopify-sync-log',kindSelect:'shopify-log-kind',searchInput:'shopify-log-search',refresh:'refresh-shopify-log',kindLabels:shopifyKindLabels,emptyMessage:'Проверок пока не было.'});
 const ozonKindLabels={ozon_stock_sync:'Остаток изменён',ozon_stock_error:'Ошибка остатков',webhook:'Уведомление OZON',order_created:'Упаковка подтверждена',order_cancelled:'Отправление отменено',order_pipeline_error:'Ошибка заказа',order_error:'Не удалось получить этикетку',label_sent:'Этикетка отправлена'};
 createLogSection({target:'ozon-sync-log',endpoint:'/api/ozon-sync-log',kindSelect:'ozon-log-kind',searchInput:'ozon-log-search',refresh:'refresh-ozon-log',kindLabels:ozonKindLabels,emptyMessage:'Проверок пока не было.'});
-const siteKindLabels={stock_sync:'Остатки',stock_test:'Пробная выгрузка',webhook:'Вебхук заказа',webhook_test:'Тест вебхука',order_created:'Заказ создан',order_missing_products:'Товар не найден',order_notified:'Уведомление',order_error:'Ошибка заказа',label_sent:'Стикер',label_failed:'Стикер не получен',order_not_received:'Заказ не дошёл'};
+const siteKindLabels={stock_sync:'Остатки',stock_test:'Пробная выгрузка',webhook:'Вебхук заказа',webhook_test:'Тест вебхука',order_created:'Заказ создан',order_missing_products:'Товар не найден',order_notified:'Уведомление',order_error:'Ошибка заказа',label_sent:'Стикер',label_linked:'Ссылка на стикер',label_link_failed:'Ссылка не записана',label_failed:'Стикер не получен',order_not_received:'Заказ не дошёл'};
 const acquiringKindLabels={day:'День',mismatch:'Расхождение',payment:'Входящий платёж',payment_manual:'Уже разнесено',payment_error:'Платёж не создан',fee:'Комиссия',fee_manual:'Комиссия уже есть',terminal_error:'Терминал'};
 createLogSection({target:'acquiring-sync-log',endpoint:'/api/acquiring-log',kindSelect:'acquiring-log-kind',searchInput:'acquiring-log-search',refresh:'refresh-acquiring-log',kindLabels:acquiringKindLabels,emptyMessage:'Проверок ещё не было.'});
 createLogSection({target:'site-sync-log',endpoint:'/api/tilda-sync-log',kindSelect:'site-log-kind',searchInput:'site-log-search',refresh:'refresh-site-log',kindLabels:siteKindLabels,emptyMessage:'Событий пока не было.',rowExtra:e=>e.external_id?' · заказ '+escapeHtml(e.external_id):''});
@@ -1113,6 +1135,8 @@ else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.foc
         payload = dumps(entries, ensure_ascii=False, default=str).encode("utf-8")
         start_response("200 OK", [("Content-Type", "application/json; charset=utf-8")])
         return [payload]
+    if path.startswith("/labels/site/"):
+        return _site_label(path, start_response)
     if path.startswith("/labels/"):
         return _yandex_market_label(path, start_response)
     if path == "/api/yandex-market/webhook/notification" and environ.get("REQUEST_METHOD") == "POST":
