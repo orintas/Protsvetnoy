@@ -31,10 +31,7 @@ def label_url(request_id: str, secret: str) -> str:
     return f"{LABELS_BASE_URL}/site/{request_id}/{label_signature(request_id, secret)}.pdf"
 
 
-def _link_label(*, order_id: str, request_id: str, moysklad: MoySkladClient, secret: str, log: YandexMarketSyncLog) -> None:
-    order = moysklad.customer_order_by_external_code(f"tilda-{order_id}")
-    if order is None:  # deleted by hand
-        return
+def _link_label(*, order: dict[str, Any], order_id: str, request_id: str, moysklad: MoySkladClient, secret: str, log: YandexMarketSyncLog) -> None:
     moysklad.update_customer_order_link_attribute(str(order["id"]), LABEL_LINK_ATTRIBUTE_ID, label_url(request_id, secret))
     log.add("label_linked", "success", f"Заказ {order_id}: ссылка на стикер сохранена в МойСклад", order_id)
 
@@ -79,15 +76,20 @@ def run_once(*, delivery: YandexDeliveryClient, moysklad: MoySkladClient, link_s
         if not log.has_success("order_created", order_id):
             if overdue:
                 _warn_once("order_not_received", order_id,
-                           f"Заказ с сайта №{order_id} есть в Яндекс Доставке, но не пришёл в МойСклад. Проверьте Webhook в Tilda и заведите заказ вручную.",
+                           f"Заказ с сайта (номер в Tilda {order_id}) есть в Яндекс Доставке, но не пришёл в МойСклад. Проверьте Webhook в Tilda и заведите заказ вручную.",
                            telegram=telegram, chat_id=chat_id, log=log, errors=errors)
             continue
+        order = moysklad.customer_order_by_external_code(f"tilda-{order_id}")
+        if order is None:  # deleted by hand
+            continue
+        # The only number shown in Telegram; Tilda's stays in the order's description.
+        number = str(order.get("name") or order_id)
         if not log.has_success("label_linked", order_id):
             try:
-                _link_label(order_id=order_id, request_id=request["request_id"], moysklad=moysklad, secret=link_secret, log=log)
+                _link_label(order=order, order_id=order_id, request_id=request["request_id"], moysklad=moysklad, secret=link_secret, log=log)
             except Exception as error:  # retried on the next poll; must not hold up the Telegram label
                 if overdue:
-                    _warn_once("label_link_failed", order_id, f"Заказ с сайта №{order_id}: не удалось записать ссылку на стикер в МойСклад: {error}",
+                    _warn_once("label_link_failed", order_id, f"Заказ с сайта №{number}: не удалось записать ссылку на стикер в МойСклад: {error}",
                                telegram=telegram, chat_id=chat_id, log=log, errors=errors)
         if log.has_success("label_sent", order_id):
             continue
@@ -96,12 +98,12 @@ def run_once(*, delivery: YandexDeliveryClient, moysklad: MoySkladClient, link_s
         except Exception as error:
             if overdue:
                 _warn_once("label_failed", order_id,
-                           f"Заказ с сайта №{order_id}: стикер Яндекс Доставки не удалось получить автоматически, скачайте его в кабинете Яндекс Доставки. Причина: {error}",
+                           f"Заказ с сайта №{number}: стикер Яндекс Доставки не удалось получить автоматически, скачайте его в кабинете Яндекс Доставки. Причина: {error}",
                            telegram=telegram, chat_id=chat_id, log=log, errors=errors)
             continue
         result = telegram.send_document(
-            chat_id=chat_id, document=pdf, filename=f"{order_id}.pdf", parse_mode="HTML",
-            caption=build_caption(marketplace="Сайт protsvetnoy.com", store_name="Яндекс Доставка — Основной склад", order_label=f"Заказ №{order_id}", items=_items(request)),
+            chat_id=chat_id, document=pdf, filename=f"{number}.pdf", parse_mode="HTML",
+            caption=build_caption(marketplace="Сайт protsvetnoy.com", store_name="Яндекс Доставка — Основной склад", order_label=f"Заказ №{number}", items=_items(request)),
         )
         log.add("label_sent", "success", f"Заказ {order_id}: стикер Яндекс Доставки отправлен в Telegram", order_id,
                 {"message_id": ((result or {}).get("result") or {}).get("message_id"), "request_id": request["request_id"]})

@@ -32,7 +32,7 @@ class FakeMoySklad:
         self.error = None
 
     def customer_order_by_external_code(self, code):
-        return {"id": "order-1"} if code == "tilda-1178600381" else None
+        return {"id": "order-1", "name": "66208821123"} if code == "tilda-1178600381" else None
 
     def update_customer_order_link_attribute(self, order_id, attribute_id, url):
         if self.error:
@@ -74,7 +74,10 @@ def test_label_is_sent_once_after_the_order_is_in_moysklad(env):
     run_once(delivery=delivery, **env)
     run_once(delivery=delivery, **env)
     assert len(env["telegram"].documents) == 1
-    assert "MC1148 × 2" in env["telegram"].documents[0]["caption"]
+    document = env["telegram"].documents[0]
+    assert "MC1148 × 2" in document["caption"] and "Заказ №66208821123" in document["caption"]
+    assert document["filename"] == "66208821123.pdf"
+    assert "1178600381" not in document["caption"]
     assert env["log"].get_payload("label_sent", "1178600381")["message_id"] == 7
 
 

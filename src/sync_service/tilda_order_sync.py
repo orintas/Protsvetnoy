@@ -318,7 +318,8 @@ def payment_line(payment: dict[str, Any]) -> str:
 def notification_text(*, order_id: str, store_key: str, moysklad_name: str, products: list[dict[str, Any]], buyer: dict[str, str], payment: dict[str, Any]) -> str:
     pickup = store_key != "main"
     first = f"{STORE_TITLES[store_key]} — самовывоз" if pickup else "Доставка Яндексом — Основной склад"
-    lines = [first, f"Заказ с сайта №{order_id}" + (f" (МойСклад {moysklad_name})" if moysklad_name else "")]
+    # Staff work by the MoySklad number only; Tilda's is in the order's description.
+    lines = [first, f"Заказ с сайта №{moysklad_name or order_id}"]
     lines.append(payment_line(payment))
     for p in products:
         quantity = _number(p.get("quantity")) or 1

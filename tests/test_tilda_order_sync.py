@@ -164,6 +164,8 @@ def test_process_order_creates_reserved_moysklad_order_and_notifies_once(tmp_pat
     assert telegram.messages[0]["chat_id"] == "pickup-chat"
     assert "ТЦ «Авиапарк» — самовывоз" in telegram.messages[0]["text"]
     assert "✅ Оплачен на сайте: 1500 ₽" in telegram.messages[0]["text"]
+    assert "№SO-100" in telegram.messages[0]["text"] and "T-100" not in telegram.messages[0]["text"]
+    assert "№T-100" in created["description"]
     assert log.has_success("order_notified", "T-100")
 
     process_order(
