@@ -305,10 +305,21 @@ def _buyer(data: dict[str, Any]) -> dict[str, str]:
     }
 
 
+def payment_line(payment: dict[str, Any]) -> str:
+    """Tilda's webhook only sends orders after payment; the one exception is
+    its "cash" system (pay on receipt), which isn't enabled on the site now
+    but must never be announced as paid."""
+    amount = f"{_number(payment.get('amount')):.2f}".removesuffix(".00").replace(".", ",")
+    if str(payment.get("sys") or "").strip().lower() == "cash":
+        return f"⚠️ НЕ ОПЛАЧЕН — взять оплату при получении: {amount} ₽"
+    return f"✅ Оплачен на сайте: {amount} ₽"
+
+
 def notification_text(*, order_id: str, store_key: str, moysklad_name: str, products: list[dict[str, Any]], buyer: dict[str, str], payment: dict[str, Any]) -> str:
     pickup = store_key != "main"
     first = f"{STORE_TITLES[store_key]} — самовывоз" if pickup else "Доставка Яндексом — Основной склад"
     lines = [first, f"Заказ с сайта №{order_id}" + (f" (МойСклад {moysklad_name})" if moysklad_name else "")]
+    lines.append(payment_line(payment))
     for p in products:
         quantity = _number(p.get("quantity")) or 1
         lines.append(f"• {p.get('sku') or '—'} × {quantity:g} — {p.get('name') or ''}".rstrip(" —"))

@@ -7,6 +7,7 @@ from sync_service.tilda_order_sync import (
     PAID_STATE_ID,
     has_valid_key,
     parse_webhook_body,
+    payment_line,
     process_order,
 )
 from sync_service.tilda_stock_sync import SITE_STORES
@@ -162,6 +163,7 @@ def test_process_order_creates_reserved_moysklad_order_and_notifies_once(tmp_pat
     assert moysklad.created_counterparty["phone"] == "+79991234567"
     assert telegram.messages[0]["chat_id"] == "pickup-chat"
     assert "ТЦ «Авиапарк» — самовывоз" in telegram.messages[0]["text"]
+    assert "✅ Оплачен на сайте: 1500 ₽" in telegram.messages[0]["text"]
     assert log.has_success("order_notified", "T-100")
 
     process_order(
@@ -206,3 +208,8 @@ def test_delivery_order_starts_ready_to_ship_from_the_main_warehouse(tmp_path, m
     )
     assert moysklad.created_order_data["store_id"] == SITE_STORES["main"]
     assert moysklad.created_order_data["state_id"] == TO_SHIP_STATE_ID
+
+
+def test_cash_order_is_not_announced_as_paid():
+    assert payment_line({"amount": "1406.2", "sys": "tinkoff"}) == "✅ Оплачен на сайте: 1406,20 ₽"
+    assert "НЕ ОПЛАЧЕН" in payment_line({"amount": "3290", "sys": "cash"})
