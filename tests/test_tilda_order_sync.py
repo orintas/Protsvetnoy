@@ -4,6 +4,7 @@ from urllib.parse import urlencode
 from sync_service.error_log import ErrorLog
 from sync_service.tilda_order_sync import (
     TildaOrderQueue,
+    PAID_STATE_ID,
     has_valid_key,
     parse_webhook_body,
     process_order,
@@ -152,6 +153,7 @@ def test_process_order_creates_reserved_moysklad_order_and_notifies_once(tmp_pat
     created = moysklad.created_order_data
     assert created["external_code"] == "tilda-T-100"
     assert created["store_id"] == SITE_STORES["aviapark"]
+    assert created["state_id"] == PAID_STATE_ID
     assert created["positions"][0]["quantity"] == created["positions"][0]["reserve"] == 2
     assert created["positions"][0]["price"] == 80000
     assert created["positions"][0]["discount"] == 23.5294
@@ -188,3 +190,19 @@ def test_notification_falls_back_to_the_label_chat(tmp_path, monkeypatch):
         settings=settings, log=YandexMarketSyncLog(str(tmp_path / "site.sqlite3")), errors=ErrorLog(str(tmp_path / "errors.sqlite3")),
     )
     assert telegram.messages[0]["chat_id"] == "label-chat"
+
+
+def test_delivery_order_starts_ready_to_ship_from_the_main_warehouse(tmp_path, monkeypatch):
+    import sync_service.tilda_order_sync as order_sync
+    from sync_service.yandex_market_order_sync import TO_SHIP_STATE_ID
+
+    monkeypatch.setattr(order_sync, "_sales_channel", lambda moysklad: "sales-channel-1")
+    data = _order_data()
+    data["payment"]["delivery"] = "Яндекс ПВЗ"
+    moysklad = FakeMoySklad()
+    process_order(
+        order_id="T-100", data=data, received_at="2026-11-02T10:00:00+00:00", moysklad=moysklad, telegram=FakeTelegram(),
+        settings=_settings(), log=YandexMarketSyncLog(str(tmp_path / "site.sqlite3")), errors=ErrorLog(str(tmp_path / "errors.sqlite3")),
+    )
+    assert moysklad.created_order_data["store_id"] == SITE_STORES["main"]
+    assert moysklad.created_order_data["state_id"] == TO_SHIP_STATE_ID

@@ -16,6 +16,7 @@ from .moysklad import MoySkladClient
 from .moysklad_links import moysklad_link_fields
 from .telegram_client import TelegramClient
 from .tilda_stock_sync import SITE_STORES
+from .yandex_market_order_sync import TO_SHIP_STATE_ID
 from .yandex_market_sync import YandexMarketSyncLog
 
 MOSCOW = ZoneInfo("Europe/Moscow")
@@ -29,6 +30,8 @@ SALES_CHANNEL_NAME = "Сайт protsvetnoy.com"
 # There's no "Оплачен" state in this account; "Подтвержден" is the closest
 # (checked live 2026-11-02 against /entity/customerorder/metadata).
 PAID_STATE_ID = "876e83e2-2e73-11eb-0a80-01df00075b5a"  # "Подтвержден"
+# Delivery orders start in "Отгружать" instead, like the warehouse's Market
+# orders: Яндекс Доставка needs no confirmation, only the labelled parcel.
 # The service already used for delivery on ~3400 existing online orders.
 DELIVERY_SERVICE_ID = "6c327f06-15a6-11e4-9288-002590a28eca"  # "Доставка в интернете"
 # Counterparty "groups" in the MoySklad UI are tags (lowercase).
@@ -360,7 +363,7 @@ def process_order(
         existing = moysklad.create_customer_order(
             moment=_moment(received_at), organization_id=ORGANIZATION_ID, agent_id=agent["id"], store_id=SITE_STORES[store_key],
             external_code=external_code, positions=positions, description=_description(order_id, data, payment, buyer, missing),
-            sales_channel_id=_sales_channel(moysklad), state_id=PAID_STATE_ID, owner_id=OWNER_EMPLOYEE_ID, group_id=GROUP_ID,
+            sales_channel_id=_sales_channel(moysklad), state_id=TO_SHIP_STATE_ID if store_key == "main" else PAID_STATE_ID, owner_id=OWNER_EMPLOYEE_ID, group_id=GROUP_ID,
         )
         log.add("order_created", "success", f"Заказ {order_id}: создан в МойСклад, {STORE_TITLES[store_key]}, позиций {len(positions)}",
                 order_id, {"store": store_key, **moysklad_link_fields(existing, f"Заказ {existing.get('name') or order_id}")})
