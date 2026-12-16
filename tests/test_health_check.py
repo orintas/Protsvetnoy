@@ -7,6 +7,7 @@ from sync_service.health_check import (
     _heartbeat_check,
     _record,
     check_novicloud_sales,
+    check_ozon_api_key,
     check_ozon_orders_in_moysklad,
     check_ozon_webhook,
     check_shift_closer,
@@ -279,7 +280,7 @@ def test_run_once_returns_a_result_per_check(tmp_path, monkeypatch):
     results = run_once(FakeSettings(), state, errors, now=NOW)
 
     names = {r.name for r in results}
-    assert names == {"novicloud_sales", "yandex_market_stock", "site_stock", "shopify_catalog", "shopify_stock", "shift_closer", "shopify_webhook", "ozon_webhook", "ozon_orders_in_moysklad"}
+    assert names == {"novicloud_sales", "yandex_market_stock", "site_stock", "shopify_catalog", "shopify_stock", "shift_closer", "shopify_webhook", "ozon_api_key", "ozon_webhook", "ozon_orders_in_moysklad"}
     # no Shopify/OZON credentials configured in FakeSettings — those two checks are simply not applicable
     assert next(r for r in results if r.name == "shopify_webhook").applicable is False
     assert next(r for r in results if r.name == "ozon_webhook").applicable is False
@@ -390,3 +391,32 @@ def test_record_keeps_the_journal_when_telegram_fails(tmp_path):
     messages = [e["message"] for e in errors.recent()]
     assert "X сломан" in messages
     assert any("telegram down" in m for m in messages)
+
+
+class FakeOzonRoles:
+    def __init__(self, error=None):
+        self.error = error
+
+    def roles(self):
+        if self.error:
+            raise self.error
+        return {"roles": [{"name": "Admin"}], "expires_at": "2027-03-16T12:43:43Z"}
+
+
+def test_ozon_api_key_check():
+    assert check_ozon_api_key(None).applicable is False
+    healthy = check_ozon_api_key(FakeOzonRoles())
+    assert healthy.applicable and healthy.ok
+
+    expired = check_ozon_api_key(FakeOzonRoles(RuntimeError('POST /v1/roles failed with HTTP 403: {"code":7,"message":"Api-key has expired, generate a new one"}')))
+    assert expired.applicable and not expired.ok
+    assert "истёк срок действия" in expired.detail
+
+    rejected = check_ozon_api_key(FakeOzonRoles(RuntimeError("POST /v1/roles failed with HTTP 401: invalid")))
+    assert rejected.applicable and not rejected.ok
+    assert "отклоняет ключ" in rejected.detail
+
+
+def test_ozon_api_key_check_skips_a_tick_on_a_blip():
+    for message in ("failed with HTTP 429: limit", "failed with HTTP 502", "timed out"):
+        assert check_ozon_api_key(FakeOzonRoles(RuntimeError(message))).applicable is False

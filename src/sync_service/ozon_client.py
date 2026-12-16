@@ -127,6 +127,10 @@ class OzonClient:
             raise ApiError(f"GET {url} failed with HTTP {response.status_code}")
         return response.content
 
+    def roles(self) -> dict[str, Any]:
+        """What this API key may do and when it expires; HTTP 403 once it has."""
+        return self._client.post("/v1/roles", {})
+
     def notification_list(self) -> dict[str, Any]:
         """Registered push-notification subscriptions — confirmed live shape:
         {"urls": [{"url", "enable", "availability_status" (GREEN/YELLOW/RED), ...}], "total_count", ...}."""

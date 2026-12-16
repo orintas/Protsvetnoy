@@ -193,6 +193,31 @@ def check_ozon_webhook(client: OzonClient | None) -> CheckResult:
     return CheckResult(name, label, applicable=True, ok=True, detail="")
 
 
+OZON_API_KEY = "ozon_api_key"
+
+
+def check_ozon_api_key(client: Any) -> CheckResult:
+    """Our own OZON key (labels, stock, reviews) — separate from the one in
+    MoySklad's integration. It expired unnoticed in mid-December 2026: the
+    orders check below treats any API error as "couldn't look" and skips."""
+    name, label = OZON_API_KEY, "Ключ API OZON"
+    if client is None:
+        return CheckResult(name, label, applicable=False, ok=True, detail="")
+    try:
+        client.roles()
+    except Exception as error:
+        if not any(code in str(error) for code in ("HTTP 401", "HTTP 403")):
+            return CheckResult(name, label, applicable=False, ok=True, detail="")  # a blip says nothing about the key
+        reason = "истёк срок действия" if "expired" in str(error) else "OZON отклоняет ключ"
+        detail = (
+            f"{label}: {reason}. Этикетки, остатки и отзывы OZON не работают. "
+            "Создайте новый ключ (тип Admin) в кабинете OZON ООО «Цветной мир»: Настройки → Seller API, "
+            "обновите секрет OZON_API_KEY в GitHub и запустите выкладку."
+        )
+        return CheckResult(name, label, applicable=True, ok=False, detail=detail)
+    return CheckResult(name, label, applicable=True, ok=True, detail="")
+
+
 # OZON's own MoySklad integration creates the customerorder for every
 # posting; it usually lands within ~5 minutes. Its OZON API key expires, and
 # then it silently stops — the MoySklad overview still says «Подключено»
@@ -281,6 +306,7 @@ def run_once(settings: Settings, state: HealthState, errors: ErrorLog, *, now: d
     if ozon_client is not None and settings.moysklad_token:
         moysklad_client = MoySkladClient(base_url=settings.moysklad_base_url, token=settings.moysklad_token)
     try:
+        results.append(check_ozon_api_key(ozon_client))
         results.append(check_ozon_webhook(ozon_client))
         results.append(check_ozon_orders_in_moysklad(ozon_client, moysklad_client, now))
     finally:
@@ -299,9 +325,9 @@ def run_once(settings: Settings, state: HealthState, errors: ErrorLog, *, now: d
                 telegram.close()
 
     for result in results:
-        # Only the OZON-orders check goes to the labels chat (the people
-        # handling OZON orders); the rest stay journal-only as before.
-        _record(state, errors, result, notify=telegram_notify if result.name == OZON_ORDERS_IN_MOYSKLAD else None)
+        # Only these OZON checks go to the labels chat (the people handling
+        # OZON orders); the rest stay journal-only as before.
+        _record(state, errors, result, notify=telegram_notify if result.name in (OZON_API_KEY, OZON_ORDERS_IN_MOYSKLAD) else None)
     return results
 
 
