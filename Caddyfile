@@ -4,5 +4,10 @@ protsvetnoy.us {
 
 # DiamondPaintingProgram (/opt/almazshema), joins this project's network
 almazshema.ru {
+	encode zstd gzip
 	reverse_proxy almazshema-web:4000
+}
+
+www.almazshema.ru {
+	redir https://almazshema.ru{uri} permanent
 }
