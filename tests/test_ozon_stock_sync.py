@@ -144,3 +144,27 @@ def test_run_once_logs_error_for_one_warehouse_but_continues_others(tmp_path, mo
     entries = log.recent()
     error_entries = [e for e in entries if e["status"] == "error"]
     assert len(error_entries) == 1
+
+
+def test_paused_warehouse_pushes_zero_then_real_counts_after_the_pause(tmp_path):
+    cache = AssortmentCache(str(tmp_path / "assortment.sqlite3"))
+    moysklad = FakeMoySklad(rows_by_store={"store-1": [{"code": "RB016", "quantity": 3.0}]})
+    ozon = FakeOzon(offer_ids=["RB016"])
+
+    sync_warehouse_stock(moysklad, ozon, cache, warehouse_id=111, store_id="store-1")
+    count, changes = sync_warehouse_stock(moysklad, ozon, cache, warehouse_id=111, store_id="store-1", paused=True)
+    assert changes == [{"sku": "RB016", "before": 3, "after": 0}]
+    assert ozon.calls[-1] == (111, [{"sku": "RB016", "count": 0}])
+
+    sync_warehouse_stock(moysklad, ozon, cache, warehouse_id=111, store_id="store-1")
+    assert ozon.calls[-1] == (111, [{"sku": "RB016", "count": 3}])
+
+
+def test_main_warehouse_is_paused_until_11_january_moscow_time():
+    from datetime import datetime, timezone
+    from sync_service.ozon_stock_sync import is_paused
+    main, mall = 23709754228000, 1020001195674000
+    assert is_paused(main, datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc))
+    assert is_paused(main, datetime(2027, 1, 10, 20, 59, tzinfo=timezone.utc))  # 23:59 in Moscow
+    assert not is_paused(main, datetime(2027, 1, 10, 21, 0, tzinfo=timezone.utc))  # 00:00 on 11.01 in Moscow
+    assert not is_paused(mall, datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc))
